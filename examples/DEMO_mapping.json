@@ -1,0 +1,45 @@
+{
+  "format": "wide",
+  "time_column": "time_s",
+  "time_kind": "elapsed",
+  "delimiter": ",",
+  "decimal": ".",
+  "signals": {
+    "Regime [rpm]": {
+      "key": "engine_rpm",
+      "label": "Regime motore"
+    },
+    "Turbo richiesto [kPa(a)]": {
+      "key": "boost_requested",
+      "label": "Pressione turbo richiesta (demo)"
+    },
+    "Turbo rilevato [kPa(a)]": {
+      "key": "boost_actual",
+      "label": "Pressione turbo rilevata (demo)"
+    },
+    "Atmosferica [kPa(a)]": {
+      "key": "barometric_pressure",
+      "label": "Pressione atmosferica (demo)"
+    },
+    "Farfalla comandata [%]": {
+      "key": "throttle_requested",
+      "label": "Farfalla comandata (demo)"
+    },
+    "Farfalla rilevata [%]": {
+      "key": "throttle_actual",
+      "label": "Farfalla rilevata (demo)"
+    },
+    "MAF [g/s]": {
+      "key": "maf",
+      "label": "Portata aria (demo)"
+    },
+    "Refrigerante [°C]": {
+      "key": "coolant_temperature",
+      "label": "Temperatura refrigerante (demo)"
+    },
+    "Batteria [V]": {
+      "key": "voltage",
+      "label": "Tensione (demo)"
+    }
+  }
+}

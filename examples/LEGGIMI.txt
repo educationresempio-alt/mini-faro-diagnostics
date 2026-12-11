@@ -1,0 +1,8 @@
+TUTTI I CSV DI QUESTA CARTELLA SONO SINTETICI.
+Non sono acquisizioni dalla MINI, non dimostrano un difetto e non garantiscono la disponibilità dei parametri sulla DDE.
+
+DEMO_sintetica.csv + DEMO_mapping.json: esempio wide con pressione assoluta e segnali nominali richiesti/rilevati.
+ESEMPIO_long_sintetico.csv + ESEMPIO_long_mapping.json: esempio long con separatore ; e virgola decimale.
+Il formato long è un formato di interoperabilità esplicito, non una certificazione dello schema usato da ogni versione Car Scanner.
+Per marcare i dati come demo utilizzare source_kind=demo nell’API o il pulsante demo dell’app.
+Importare manualmente un CSV non certifica la sua provenienza dal veicolo.

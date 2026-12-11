@@ -1,0 +1,7 @@
+Time;PID;Value;Units
+0,00;Pressione aspirazione;101,3;kPa
+0,05;Regime;800;rpm
+0,10;Temperatura refrigerante;80,5;°C
+1,00;Pressione aspirazione;120,4;kPa
+1,05;Regime;1250;rpm
+1,10;Temperatura refrigerante;80,7;°C

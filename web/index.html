@@ -1,0 +1,155 @@
+<!doctype html>
+<html lang="it">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MINI Faro Diagnostics</title><link rel="stylesheet" href="/style.css"><script src="/vehicle-profile.js" defer></script><script src="/app.js" defer></script><script src="/faults.js" defer></script><script src="/live.js" defer></script><script src="/trial.js" defer></script></head>
+<body>
+<aside class="sidebar">
+  <div class="brand"><div class="brandmark" aria-hidden="true"><i></i><i></i><i></i></div><div>MINI <strong>FARO</strong><span>Diagnostics</span></div></div>
+  <p class="sidebar-label">VETTURA SELEZIONATA</p><p class="vehicle" id="vehicle-summary">Nessun profilo</p>
+  <nav aria-label="Sezioni">
+    <button class="nav active" data-view="overview"><span>Garage</span></button>
+    <button class="nav" data-view="live"><span>Diagnostica Veepeak</span></button>
+    <button class="nav" data-view="sessions"><span>Sessioni e grafici</span></button>
+    <button class="nav" data-view="firmware" data-pilot hidden><span>Dossier pilota</span></button>
+    <button class="nav" data-view="handoff"><span>Compatibilità</span></button>
+  </nav>
+  <div class="sidebottom"><span class="dot"></span> Elaborazione locale<p><span id="side-live">Veepeak scollegato</span></p><small id="version">Versione 0.6.0</small></div>
+</aside>
+<main>
+  <header class="topbar"><span>MINI Faro Diagnostics</span><span class="pill">SOLA LETTURA</span></header>
+  <div id="global-message" role="status" aria-live="polite" hidden></div>
+  <section id="overview" class="view active">
+    <article class="garage-hero">
+      <div>
+        <p class="garage-kicker">Garage MINI</p>
+        <h1 id="garage-heading">La tua MINI</h1>
+        <p id="garage-subtitle">Scegli una vettura o apri una registrazione per iniziare.</p>
+        <button class="hero-button" id="overview-live">Connetti il Veepeak</button>
+        <button class="hero-link" id="overview-demo">Apri la demo offline</button>
+      </div>
+      <dl class="garage-status">
+        <div><dt>Collegamento</dt><dd id="home-link">Scollegato</dd></div>
+        <div><dt>Centraline in risposta</dt><dd id="home-responders">In attesa</dd></div>
+        <div><dt>Modalità</dt><dd>Sola lettura</dd></div>
+      </dl>
+    </article>
+    <div class="garage-columns">
+      <article class="card garage-profile">
+        <div class="sectionhead"><h2>Le mie MINI</h2><button class="secondary" id="vehicle-new">Aggiungi MINI</button></div>
+        <label for="vehicle-select">Profilo attivo</label><select id="vehicle-select"></select>
+        <div class="profile-grid">
+          <label>Modello<input id="vehicle-model" list="mini-model-options" maxlength="80" placeholder="Es. Countryman"></label>
+          <datalist id="mini-model-options">
+            <option value="MINI classica"></option><option value="Cooper / Hatch 3 porte"></option><option value="Cooper / Hatch 5 porte"></option>
+            <option value="Convertible / Cabrio"></option><option value="Clubman"></option><option value="Countryman"></option>
+            <option value="Coupé"></option><option value="Roadster"></option><option value="Paceman"></option><option value="Aceman"></option>
+            <option value="MINI Electric / Cooper SE"></option>
+          </datalist>
+          <label>Alimentazione<select id="vehicle-powertrain"><option value="">Da specificare</option><option>Benzina</option><option>Diesel</option><option>Ibrida plug-in</option><option>Elettrica</option><option>Altro</option></select></label>
+          <label>Anno modello<input id="vehicle-year" type="number" min="1959" inputmode="numeric" placeholder="Facoltativo"></label>
+          <label>Serie o motore<input id="vehicle-variant" maxlength="80" placeholder="Es. F56 · B48"></label>
+        </div>
+        <button class="secondary" id="vehicle-save">Salva profilo</button>
+        <p id="vehicle-feedback" class="small muted" role="status">I profili vengono conservati in questo browser.</p>
+      </article>
+      <article class="card garage-tools">
+        <h2>Strumenti</h2>
+        <button class="tool-row" id="overview-faults"><span>Codici guasto<small>Memorizzati, pendenti e permanenti</small></span><b aria-hidden="true">→</b></button>
+        <button class="tool-row" id="overview-import"><span>Registrazioni<small>Importa un CSV o confronta i segnali</small></span><b aria-hidden="true">→</b></button>
+        <button class="tool-row" id="overview-audit" data-pilot hidden><span>Dossier della R60 pilota<small>Verifica i file firmware presenti su questo PC</small></span><b aria-hidden="true">→</b></button>
+        <div class="coverage-note"><strong id="vehicle-coverage-title">Lettura OBD su CAN</strong><p id="vehicle-coverage"></p></div>
+      </article>
+    </div>
+  </section>
+  <section id="live" class="view">
+    <div class="eyebrow">VEEPEAK OBDCHECK BLE+</div><h1>Diagnostica in tempo reale</h1>
+    <p class="lead" id="live-intro">Associa VEEPEAK nelle impostazioni Bluetooth di Windows. Collega l’adattatore a vettura ferma e accendi il quadro.</p>
+    <article class="card"><div class="live-tools"><div class="grow"><h2>Collegamento alla MINI selezionata</h2><p id="live-status" role="status">Pronto per la connessione.</p></div><button id="live-connect" class="primary">Connetti automaticamente</button><button id="live-stop" class="secondary" disabled>Interrompi</button></div>
+      <label id="device-label" hidden>Veepeak associati <select id="device-choice"></select></label>
+      <p class="small muted" id="live-link"></p><div class="live-tools"><label class="grow" for="live-ecu">Centralina rispondente <select id="live-ecu"><option value="">In attesa di una ECU</option></select></label><button id="live-snapshot" class="secondary" disabled>Leggi diagnostica completa</button><a id="live-trace" class="secondary" hidden>Scarica registrazione</a><a id="live-csv" class="secondary" hidden>CSV della ECU</a></div>
+      <p class="small muted" id="live-scan"></p></article>
+    <article class="card faults-card" id="faults-panel" tabindex="-1">
+      <div class="sectionhead"><div><h2>Codici guasto</h2><p class="small muted">Memorie emissioni standard della centralina selezionata.</p></div>
+        <div class="actions"><button id="live-faults" class="primary" disabled>Leggi guasti</button>
+        <a id="live-dtc-report" class="secondary" hidden>Scarica rapporto DTC</a></div>
+      </div>
+      <p class="fault-context" id="fault-context">Collega la vettura o scegli una registrazione.</p>
+      <div id="live-dtc" class="live-values"></div>
+      <label class="fault-filter">Mostra <select id="fault-filter"><option value="">Tutti gli stati</option><option value="03">Memorizzati</option><option value="07">Pendenti</option><option value="0A">Permanenti</option></select></label>
+      <div id="live-dtc-codes" class="dtc-list"></div>
+      <details><summary>Readiness, freeze frame 00 e test dei monitor</summary><div id="live-readiness"></div><div id="live-monitors"></div></details>
+      <details id="fault-history"><summary>Rileggi i guasti di una registrazione</summary>
+        <div class="live-tools"><label class="grow">Registrazione Veepeak <select id="fault-trace"></select></label>
+        <label>Centralina <select id="fault-source" disabled></select></label>
+        <button id="fault-replay" class="secondary" disabled>Apri rapporto salvato</button></div>
+        <p class="small muted" id="fault-replay-status" role="status"></p><div id="fault-replay-results"></div>
+        <a id="fault-archive-export" class="secondary" hidden>Scarica rapporto della registrazione</a>
+      </details>
+    </article>
+    <article class="card" data-combustion><h2>Parametri motore</h2><div id="motor-values" class="live-values"></div>
+      <details><summary>Segui un parametro della centralina</summary><div class="live-tools"><label class="grow">Parametro dichiarato <select id="watch-choice"></select></label><button class="secondary" id="watch-start" disabled>Segui parametro</button></div><div id="watch-values" class="live-values"></div>
+        <label id="watch-series-label" hidden>Segnale nel grafico <select id="watch-series"></select></label><canvas id="watch-chart" height="180" aria-label="Andamento degli ultimi campioni visualizzati" role="img" hidden></canvas><small id="watch-caption" class="muted"></small></details></article>
+    <article class="card" id="live-trial" data-combustion>
+      <h2>Collaudo guidato</h2>
+      <p class="small muted">Esegui le fasi in ordine a vettura ferma. Ricollega il Veepeak dal pulsante in alto fra una fase e la successiva.</p>
+      <ol id="trial-list"></ol><p id="trial-instructions"></p>
+      <div class="live-tools">
+        <label>Tensione al multimetro (V), facoltativa <input id="trial-voltage" type="number" step="0.01" min="0.01" max="35"></label>
+        <label><input id="trial-confirm" type="checkbox"> Confermo le condizioni della fase</label>
+        <button id="trial-start" class="primary" disabled>Avvia fase</button>
+        <button id="trial-reset" class="secondary">Nuova sequenza</button>
+      </div>
+      <p id="trial-status" role="status"></p>
+      <button id="trial-compare" class="secondary" disabled>Confronta le cinque registrazioni</button>
+      <a id="trial-export" class="secondary" hidden>Scarica confronto JSON</a>
+      <div id="trial-result"></div>
+    </article>
+    <article class="card" id="live-intake" data-combustion><h2>Turbina e aspirazione</h2>
+      <p class="small muted" id="intake-capabilities">In attesa dei PID dichiarati dalla centralina.</p>
+      <div class="live-tools"><label class="grow">Profilo di acquisizione <select id="capture-profile"><option value="maf">Solo MAF · 60 s</option><option value="cold">Avvio a freddo · 3 min</option><option value="idle">Minimo · 2 min</option><option value="drive">Marcia normale · 15 min</option></select></label>
+      <button class="primary" id="capture-start" disabled>Avvia profilo</button></div>
+      <p id="capture-guide" class="small muted"></p><p id="capture-status" role="status"></p>
+      <div class="live-tools"><label class="grow">Registrazione Veepeak <select id="intake-trace"><option value="">Nessuna registrazione</option></select></label>
+      <button class="secondary" id="intake-analyze">Analizza registrazione</button>
+      <a class="secondary" id="intake-export" hidden>Scarica analisi JSON</a></div>
+      <div id="intake-analysis" hidden><label>Centralina della registrazione <select id="intake-ecu"></select></label><div id="intake-report"></div></div>
+      <details id="external-compare"><summary>Confronta con BimmerLink o Car Scanner</summary>
+        <p class="small muted">Importa prima il CSV in Sessioni e grafici, quindi analizza una traccia Veepeak. Scegli la stessa grandezza e condizioni di prova comparabili.</p>
+        <div class="pairrow">
+          <label>Sessione esterna <select id="external-session"></select></label>
+          <label>Canale esterno <select id="external-signal"></select></label>
+          <label>Canale Veepeak <select id="external-pid"><option value="10">MAF</option><option value="0B">MAP assoluto</option><option value="33">Barometrica assoluta</option><option value="0C">Regime</option><option value="05">Refrigerante</option><option value="0F">Aspirazione</option><option value="11">Farfalla generica</option><option value="45">Farfalla relativa</option><option value="2C">Comando EGR</option><option value="2D">Errore EGR</option></select></label>
+          <label><input type="checkbox" id="external-confirm"> Stessa grandezza e condizioni comparabili</label>
+          <button type="button" class="secondary" id="external-run">Confronta</button>
+        </div><p id="external-result" role="status"></p>
+      </details>
+    </article>
+    <div class="cols" data-combustion><article class="card"><h2>Turbina</h2><p class="small muted">Pressione richiesta ed effettiva, geometria e wastegate per canale. Il MAP è la pressione assoluta nel collettore.</p><div id="turbo-values" class="live-values"></div></article>
+    <article class="card"><h2>Corpo farfallato</h2><p class="small muted">Lo scarto richiede comando e posizione dello stesso attuatore nella stessa risposta. Il PID 11 descrive la posizione generica OBD.</p><div id="throttle-values" class="live-values"></div></article></div>
+    <article class="card"><h2>Identificazione della centralina</h2><p class="small muted">Dati restituiti dalla ECU selezionata.</p><div id="cal-values" class="live-values"></div><div data-pilot hidden><label><input id="pilot-compare" type="checkbox"> Confronta gli identificativi di questa ECU con il dossier della R60 pilota</label><div class="info" id="live-firmware" hidden></div><button class="secondary" id="live-audit">Apri il dossier della R60 pilota</button></div></article>
+    <details class="card"><summary>Parametri dichiarati e risposte della centralina</summary><p class="small muted">Letture aggiuntive disponibili con la diagnostica completa. I record privi di decodifica fisica sono riportati in esadecimale.</p><pre id="live-raw"></pre></details>
+  </section>
+  <section id="firmware" class="view">
+    <div class="sectionhead"><div><div class="eyebrow">ANALISI OFFLINE OPZIONALE</div><h1>Audit dei file firmware</h1></div><button id="refresh-firmware" class="primary">Ricalcola verifica</button></div>
+    <p class="lead">Confronta solo immagini conservate localmente con un manifest esplicito. Un hash non dimostra originalità, software installato, checksum ECU o compatibilità con una vettura.</p>
+    <div id="firmware-status" class="info">Nessun file firmware viene caricato o condiviso. L’audit parte solo quando il dataset locale è presente.</div>
+    <div id="firmware-results" hidden><div class="card"><h2>Inventario e integrità</h2><div class="table-scroll"><table><thead><tr><th>Versione dichiarata</th><th>Dimensione</th><th>SHA-256</th></tr></thead><tbody id="firmware-table"></tbody></table></div></div><div class="card"><h2>Differenze tra le versioni</h2><div id="firmware-matrix" class="table-scroll"></div></div><details class="card"><summary>Risultato tecnico completo in JSON</summary><pre id="firmware-json"></pre></details></div>
+    <article class="card"><h2>Regole per condividere file</h2><p>Le immagini firmware e i manifest che le identificano non fanno parte del repository pubblico. Mantieni i tuoi file privati e non usare l’audit per preparare modifiche ECU.</p></article>
+  </section>
+  <section id="sessions" class="view">
+    <div class="eyebrow">TELEMETRIA OFFLINE</div><h1>Sessioni e grafici</h1><p class="lead">Conserva la fonte originale e confronta segnali con unità e riferimento coerenti. I dati della demo restano sempre identificati.</p>
+    <article class="card"><div class="importrow"><div class="grow"><label for="csv-file">File CSV da importare</label><input id="csv-file" type="file" accept=".csv,.txt,text/csv"></div><label>Origine <select id="csv-exporter"><option value="">CSV generico</option><option value="bimmerlink">BimmerLink</option><option value="car-scanner">Car Scanner</option></select></label><button class="primary" id="import-button">Importa CSV</button><button class="secondary" id="demo-button">Carica demo</button></div><details><summary>Configurazione colonne facoltativa</summary><p class="small muted">Se il file non esplicita tempo, unità o riferimento della pressione, usa una configurazione JSON. Esempi e istruzioni sono nella cartella examples. Un riferimento sconosciuto impedisce il confronto richiesto/reale.</p><label for="mapping-file">Configurazione (.json)</label><input id="mapping-file" type="file" accept=".json,application/json"><small id="mapping-name"></small></details></article>
+    <div class="sessionrow"><div class="grow"><label for="session-select">Archivio locale</label><select id="session-select"><option value="">Nessuna sessione</option></select></div><button id="load-session" class="secondary">Apri sessione</button></div>
+    <div id="session-empty" class="empty">Nessuna registrazione aperta.<br><span>Importa un CSV oppure carica la demo per esplorare i grafici.</span></div>
+    <div id="session-body" hidden><div id="session-kind" class="banner"></div><div class="stats sessionstats"><article><span>SEGNALI</span><strong id="signal-count">—</strong></article><article><span>CAMPIONI VALIDI</span><strong id="sample-count">—</strong></article><article><span>AVVISI IMPORTAZIONE</span><strong id="warning-count">—</strong></article></div>
+      <article class="card"><div class="sectionhead"><div><h2 id="chart-title">Andamento temporale</h2><p id="chart-meta" class="muted small"></p></div><select id="signal-select" aria-label="Segnale da visualizzare"></select></div><canvas id="chart" height="320" role="img" aria-label="Grafico del segnale selezionato"></canvas><p class="small muted">Tempo del file in secondi; per timestamp ISO, origine al primo campione valido. Le linee collegano i campioni senza stimare i valori mancanti; scala dipendente dal segnale.</p><div id="signal-stats" class="statline"></div></article>
+      <article class="card"><h2>Confronto richiesto / effettivo</h2><p class="small muted">Seleziona segnali con significato verificato. L’app controlla unità e riferimento, ma non può sapere se un segnale rappresenta davvero il valore richiesto.</p><div class="pairrow"><div class="grow"><label for="requested-select">Richiesto</label><select id="requested-select"></select></div><div class="grow"><label for="actual-select">Effettivo</label><select id="actual-select"></select></div><div><label for="tolerance">Tolleranza temporale (s)</label><input id="tolerance" type="number" value="0.25" min="0" max="5" step="0.05"></div><button class="secondary" id="pair-button">Confronta</button></div><div id="pair-result" hidden><p id="pair-summary"></p><details><summary>Dettaglio numerico</summary><pre id="pair-json"></pre></details></div></article>
+      <div class="cols"><article class="card"><h2>Qualità dei dati</h2><ul id="warnings"></ul><details><summary>Controlli e statistiche</summary><pre id="quality-json"></pre></details></article><article class="card"><h2>Annotazioni</h2><label for="note">Sintomi, interventi o codici riportati</label><textarea id="note" rows="3" maxlength="5000" placeholder="Esempio: perdita di potenza riferita dopo l’intervento…"></textarea><button class="secondary" id="save-note">Aggiungi nota</button><ul id="notes"></ul><p class="small muted">Le annotazioni sono informazioni riferite. Nessun codice viene interpretato automaticamente come guasto accertato.</p></article></div>
+      <article class="card"><h2>Esporta la sessione</h2><div class="actions"><a id="export-html" class="primary" href="#">Rapporto HTML stampabile</a><a id="export-csv" class="secondary" href="#">CSV normalizzato</a><a id="export-json" class="secondary" href="#">Dati JSON</a><a id="export-source" class="secondary" href="#">Fonte originale</a></div><p class="small muted">Il rapporto viene elaborato interamente sul computer. Conserva unità, avvisi, note e indicazione demo/dati importati.</p></article>
+    </div>
+    <details class="card"><summary>Confronta le statistiche di due sessioni</summary><p class="small muted">Condizioni di guida diverse possono spiegare valori diversi. Questo confronto non è una prova prima/dopo controllata.</p><div class="pairrow"><select id="compare-first" aria-label="Prima sessione"></select><select id="compare-second" aria-label="Seconda sessione"></select><button id="compare-button" class="secondary">Confronta sessioni</button></div><pre id="compare-result"></pre></details>
+  </section>
+  <section id="handoff" class="view"><div class="eyebrow">PORTATA E VERIFICHE</div><h1>Cosa sa leggere questa installazione</h1><p class="lead">La scelta MINI contestualizza i risultati. La copertura reale dipende da ECU, protocollo, adattatore e risposta.</p><div class="card"><table><thead><tr><th>Funzione</th><th>Stato</th><th>Limite</th></tr></thead><tbody><tr><td>Profilo MINI</td><td>Disponibile per ogni modello indicato</td><td>Annotazione locale, non seleziona servizi ECU</td></tr><tr><td>Errori motore standard 03/07/0A</td><td>Lettura in sola lettura</td><td>Solo la ECU selezionata e i servizi che rispondono</td></tr><tr><td>Freeze frame e readiness</td><td>Se dichiarati e supportati</td><td>Il ciclo di guida e la variante cambiano la disponibilità</td></tr><tr><td>Veepeak Windows RFCOMM</td><td>Provato con un adattatore e una MINI R60</td><td>La prova non certifica tutte le MINI né tutte le ECU</td></tr><tr><td>Codici BMW, ABS/SRS, EV e ADAS specifici</td><td>Non dichiarati supportati</td><td>Servono definizioni verificate per ogni variante e modulo</td></tr><tr><td>Audit firmware</td><td>Facoltativo, locale</td><td>Richiede immagini e manifest forniti dall'utente</td></tr></tbody></table></div><article class="card"><h2>Uso sicuro</h2><p>Conserva i codici e i dati standard, poi associa descrizione e procedura a documentazione della specifica MINI. Una risposta standard senza codici non dimostra l'assenza di guasti.</p><div class="info">L'app non cancella codici, non scrive sulla ECU, non modifica adattamenti e non attiva componenti.</div></article></section>
+  <footer class="footer">MINI Faro Diagnostics · strumenti deterministici locali · nessuna API o modello AI richiesto durante l’uso</footer>
+</main>
+</body></html>

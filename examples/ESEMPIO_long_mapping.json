@@ -1,0 +1,22 @@
+{
+  "format": "long",
+  "time_column": "Time",
+  "time_kind": "elapsed",
+  "time_unit": "s",
+  "signal_column": "PID",
+  "value_column": "Value",
+  "unit_column": "Units",
+  "delimiter": ";",
+  "decimal": ",",
+  "signal_map": {
+    "Pressione aspirazione": {
+      "key": "map_absolute",
+      "label": "Pressione aspirazione (esempio)",
+      "pressure_basis": "absolute"
+    },
+    "Regime": {
+      "key": "engine_rpm",
+      "label": "Regime (esempio)"
+    }
+  }
+}
