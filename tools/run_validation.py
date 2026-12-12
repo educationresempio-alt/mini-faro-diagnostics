@@ -33,6 +33,7 @@ def main():
         "successful": result.wasSuccessful(), "elapsed_seconds": round(time.monotonic()-started, 3),
         "scope": ["six supplied firmware images", "synthetic CSV/OBD cases", "local SQLite and HTTP API",
                   "scripted ELM, CAN reassembly, cancellation, responder identity and live dashboard API",
+                  "J1850, ISO 9141, KWP, periodic fault checks, live graphs, reports and scan comparisons",
                   "intake capture schedules, raw trace replay, temporal alignment and separated readiness states"],
         "native_windows": sys.platform == "win32",
         "not_executed": ["physical Veepeak communication", "vehicle acquisition", "ECU map semantics/checksums"],

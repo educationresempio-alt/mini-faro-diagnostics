@@ -92,6 +92,43 @@
 .faults-card { scroll-margin-top:16px; }
 .fault-filter { display:flex; gap:9px; align-items:center; margin:14px 0 0; }
 .fault-context { color:var(--muted); }
+.poll-bar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:12px;
+  padding:15px 18px; margin:14px 0; background:#edf3ee; border-radius:8px; }
+.poll-bar h3,.poll-bar p { margin:2px 0; }
+.poll-bar label { margin:0; }
+.fault-alert { padding:12px 16px; border-left:4px solid #b06b13; background:#fff3d4; color:#533715; }
+#live-notice { display:block; width:100%; margin-top:12px; text-align:left; overflow-wrap:anywhere; }
+#ecu-summary { display:grid; gap:9px; grid-template-columns:repeat(auto-fit,minmax(min(100%,215px),1fr)); margin:12px 0; }
+.ecu-item { border:1px solid #c8d6cf; border-radius:9px; text-align:left; color:#233f36; background:#fff; }
+.ecu-item[aria-pressed=true] { border-color:#156755; box-shadow:inset 0 0 0 1px #156755; background:#eff6f0; }
+.ecu-item small { display:block; overflow-wrap:anywhere; font-weight:400; margin-top:3px; }
+.ecu-item.attention strong::before { content:""; display:inline-block; width:8px; height:8px; margin-right:7px; background:#c98114; border-radius:50%; }
+.live-value.with-faults { background:#fff6e2; border-color:#c98114; }
+#trend-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,205px),1fr)); gap:12px; }
+#trend-grid figure { margin:0; padding:13px 15px; border-radius:8px; background:#f0f5f2; min-width:0; }
+#trend-grid figcaption { font-size:12px; line-height:1.35; color:#40594f; min-height:32px; }
+#trend-grid strong { font-size:23px; font-variant-numeric:tabular-nums; color:#164e40; }
+#trend-grid canvas { display:block; width:100%; height:58px; margin:4px 0; }
+#trend-grid small { display:block; color:#485f56; font-size:11px; }
+#trend-time { margin:12px 0 0; }
+#live-trends .sectionhead { display:flex; flex-wrap:wrap; align-items:baseline; margin-bottom:10px; }
+#live-trends .sectionhead label { margin:0; }
+.faults-card .live-tools label { max-width:100%; min-width:0; }
+.faults-card .live-tools select { width:100%; min-width:0; }
+.faults-card .actions { display:flex; flex-wrap:wrap; gap:6px; }
+.faults-card .actions > * { white-space:normal; }
+.faults-card .sectionhead { flex-wrap:wrap; }
+.fault-alert p { margin:4px 0; }
+.case-list { display:grid; gap:10px; }
+.diagnostic-case { padding:14px 16px; margin:8px 0; border:1px solid #ccd9d0; border-radius:8px; }
+.diagnostic-case p,.diagnostic-case ol { margin:6px 0; }
+.event-log { list-style:none; padding:0; }
+.event-log li { border-left:3px solid #759b8b; padding:7px 12px; margin:6px 0; background:#f6f8f6; }
+.event-log .event-unavailable { border-color:#ac925e; }
+.event-log .event-change,.event-log .event-recovered { border-color:#a86a20; }
+.event-log time { margin-left:.7em; color:var(--muted); font-size:.8rem; }
+.event-log p { margin:4px 0; }
+.event-log small { color:var(--muted); }
 .faults-card a.secondary { display:inline-flex; }
 .live-value { border-color:#77a99a; background:#eff5f0; }
 .faults-card :focus-visible,.hero-button:focus-visible,.hero-link:focus-visible { outline:3px solid #dda932; }

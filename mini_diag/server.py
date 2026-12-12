@@ -142,18 +142,34 @@ def make_handler(state: AppState):
                 elif path == "/api/live/traces":
                     self._json(state.live.traces())
                 elif path == "/api/live/fault-report":
-                    from .faults import from_trace, report
+                    from .faults import compare_scans, from_trace, monitor_report, report
                     source = query.get("ecu", [""])[0]
                     ident = query.get("id", [""])[0]
-                    if ident:
-                        result = from_trace(state.live.trace_bytes(ident), source)
+                    monitoring = query.get("view") == ["monitor"]
+                    before = query.get("before", [""])[0]
+                    if before:
+                        if monitoring or not ident or before == ident:
+                            raise ValueError("Selezionare due scansioni manuali distinte.")
+                        result = compare_scans(state.live.trace_bytes(before), state.live.trace_bytes(ident), source)
+                    elif ident:
+                        result = from_trace(state.live.trace_bytes(ident), source, monitoring)
                     else:
                         current = state.live.status()
-                        if source not in current["ecus"] or current["snapshot"] != "completata":
+                        if source not in current["ecus"] or (not monitoring and current["snapshot"] != "completata"):
                             raise ValueError("Completare una lettura dei guasti per la ECU selezionata.")
-                        result = report(current["ecus"][source]["readings"], source,
-                                        current["vehicle"], current["snapshot"])
-                    if query.get("format") == ["json"]:
+                        page = current["ecus"][source]
+                        if monitoring:
+                            result = monitor_report(page.get("fault_history", {"latest": {}}), source,
+                                                    current["vehicle"], current.get("protocol_id"))
+                            result["observations"] = page["observations"]
+                        else:
+                            result = report(page["readings"], source, current["vehicle"], current["snapshot"],
+                                            page.get("fault_history"), current.get("protocol_id"))
+                    if query.get("format") == ["html"]:
+                        from .reporting import render_fault_html
+                        self._send(render_fault_html(result).encode("utf-8"), "text/html; charset=utf-8",
+                                   download=f"Faro_Diagnostica_{source}.html")
+                    elif query.get("format") == ["json"]:
                         self._send(json.dumps(result, ensure_ascii=False, indent=2).encode("utf-8"),
                                    "application/json; charset=utf-8", download=f"MINI_Faro_DTC_{source}.json")
                     else:
@@ -267,9 +283,9 @@ def make_handler(state: AppState):
                     filename = query.get("filename", ["sessione.csv"])[0]
                     self._json(state.import_csv(raw, filename, mapping, exporter=exporter), 201)
                 elif path in {"/api/live/connect", "/api/live/stop", "/api/live/snapshot", "/api/live/faults",
-                              "/api/live/watch", "/api/live/capture"}:
+                              "/api/live/watch", "/api/live/capture", "/api/live/poll"}:
                     data = self._body_json()
-                    allowed = {"connect": {"device", "vehicle"}, "watch": {"source", "pid"},
+                    allowed = {"connect": {"device", "vehicle"}, "watch": {"source", "pid"}, "poll": {"seconds"},
                                "capture": {"source", "profile", "confirmed", "multimeter"}}.get(path.rsplit("/", 1)[-1], set())
                     if set(data) - allowed:
                         raise ValueError("Parametro di acquisizione non previsto.")
@@ -279,6 +295,8 @@ def make_handler(state: AppState):
                         self._json(state.live.stop())
                     elif path.endswith("/watch"):
                         self._json(state.live.watch(data.get("source"), data.get("pid")))
+                    elif path.endswith("/poll"):
+                        self._json(state.live.set_poll(data.get("seconds")))
                     elif path.endswith("/capture"):
                         self._json(state.live.capture(data.get("source"), data.get("profile"),
                                                        data.get("confirmed"), data.get("multimeter")), 202)
@@ -329,7 +347,7 @@ def serve(root=ROOT, port=8765, data_dir=None, open_browser=True):
     state = AppState(root, data_dir)
     server = create_server(state, port)
     address = f"http://127.0.0.1:{server.server_address[1]}"
-    print(f"MINI Faro Diagnostics {__version__} — modalità locale in sola lettura", flush=True)
+    print(f"Faro Diagnostics {__version__} · modalità locale in sola lettura", flush=True)
     print(f"Apri {address}", flush=True)
     print("Il Veepeak si collega dal pulsante nell'app. Arresta con CTRL+C.", flush=True)
     if open_browser:

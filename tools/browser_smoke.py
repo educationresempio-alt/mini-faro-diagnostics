@@ -33,9 +33,10 @@ NOTE = "Collaudo Windows <campione sintetico> & unità"
 def simulated_server(directory):
     sys.path[:0] = [str(ROOT), str(ROOT / "tests")]
     from mini_diag.server import AppState, create_server
+    from test_multibrand import ChangingAdapter
     from test_veepeak import simulated
     state = AppState(ROOT, directory)
-    state.live, adapter = simulated(directory, interval=0.025)
+    state.live, adapter = simulated(directory, ChangingAdapter(), interval=0.025)
     with create_server(state, 0) as server:
         thread = threading.Thread(target=server.serve_forever)
         thread.start()
@@ -61,6 +62,15 @@ def check_live(page, result, state, adapter, directory):
     page.locator("#turbo-values").filter(has_text="128 kPa").wait_for()
     page.locator("#throttle-values").filter(has_text="posizione relativa").wait_for()
     page.locator("#cal-values").filter(has_text="TESTCAL0001").wait_for()
+    page.locator("#trend-grid").filter(has_text="Hz").wait_for()
+    page.select_option("#trend-group", "air")
+    assert 1 <= page.locator("#trend-grid canvas").count() <= 4
+    assert "g/s" in page.locator("#trend-grid").inner_text()
+    assert page.locator("#trend-grid canvas").first.evaluate("""c => {
+        const rgba = c.getContext("2d").getImageData(0,0,c.width,c.height).data;
+        return rgba.some((v,i) => i%4===0 && v===21 && rgba[i+1]===113 && rgba[i+2]===93);
+    }""")
+    checks.append("Andamenti multicanale, campioni ricevuti, frequenza e cambio vista aria")
     if (ROOT / "firmware" / "manifest.json").is_file():
         page.check("#pilot-compare")
         page.locator("#live-firmware").filter(has_text="6/6").wait_for()
@@ -68,6 +78,7 @@ def check_live(page, result, state, adapter, directory):
         assert page.locator("#live-audit").is_hidden()
     checks.append("ELM simulato: connessione, dati turbo/farfalla e CAL ID per una ECU")
     page.select_option("#live-ecu", "7E9")
+    assert "g/s" not in page.locator("#trend-grid").inner_text()
     assert "128 kPa" not in page.locator("#turbo-values").inner_text(), "Valore turbo attribuito alla seconda ECU"
     page.locator("#motor-values").filter(has_text=re.compile(r"2[.\s]?000 rpm")).wait_for()
     assert "TESTCAL0001" not in page.locator("#cal-values").inner_text(), "CAL ID attribuito alla seconda ECU"
@@ -92,6 +103,14 @@ def check_live(page, result, state, adapter, directory):
     assert "WMW12345678912345" not in report_path.read_text(encoding="utf-8")
     assert dtc_report["freeze_frame_00"]["fields"]
     assert dtc_report["read_only"]["ecu_written"] is False
+    with page.expect_download() as downloaded:
+        page.click("#scan-print")
+    printable = directory / "stampa.html"
+    downloaded.value.save_as(printable)
+    html = printable.read_text(encoding="utf-8")
+    assert "P0299" in html and "Fermo immagine" in html and "<script" not in html
+    assert "WMW12345678912345" not in html
+    checks.append("Rapporto HTML stampabile con evidenze, ipotesi e fermo immagine, privo di VIN")
     page.get_by_text("Readiness, freeze frame 00 e test dei monitor", exact=True).click()
     page.locator("#live-monitors").filter(has_text="P0299").wait_for()
     assert "entro i limiti ECU" in page.locator("#live-monitors").inner_text()
@@ -111,6 +130,34 @@ def check_live(page, result, state, adapter, directory):
     page.click("#fault-replay")
     page.locator("#fault-replay-results").filter(has_text="P0299").wait_for()
     checks.append("Lettura mirata guasti, filtro per stato e rilettura dei frame CAN dal registro")
+    adapter.pending_reply = "47 01 03 00"
+    page.select_option("#fault-interval", "5")
+    page.locator("#fault-alert").filter(has_text="P0300").wait_for()
+    page.locator("#ecu-summary button").filter(has_text="7E9").click()
+    assert page.locator("#live-ecu").input_value() == "7E9"
+    assert "P0300" not in page.locator("#live-dtc-codes").inner_text()
+    page.click("#live-notice")
+    assert page.locator("#live-ecu").input_value() == "7E8"
+    checks.append("Variazione su un’altra centralina e accesso diretto dal riepilogo")
+    page.locator("#fault-assessment").filter(has_text="Mancate combustioni").wait_for()
+    page.locator("#timeline-details summary").click()
+    page.locator("#fault-events").filter(has_text="Comparsi: P0300").wait_for()
+    with page.expect_download() as monitor_download:
+        page.click("#fault-monitor-export")
+    monitor_path = directory / "monitor.json"
+    monitor_download.value.save_as(monitor_path)
+    monitored = json.loads(monitor_path.read_text(encoding="utf-8"))
+    assert monitored["statuses"][1]["codes"] == ["P0300"]
+    assert any(e.get("added") == ["P0300"] for e in monitored["history"]["events"])
+    page.select_option("#fault-archive-view", "monitor")
+    page.click("#fault-replay")
+    page.locator("#fault-replay-results").filter(has_text="Mancate combustioni").wait_for()
+    page.set_viewport_size({"width":390, "height":844})
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1")
+    page.set_viewport_size({"width":1280, "height":900})
+    page.select_option("#fault-interval", "0")
+    page.locator("#poll-status").filter(has_text="In pausa").wait_for()
+    checks.append("Monitor automatico, nuovo pendente con contesto, interpretazione, pausa ed esportazione dal vivo e da archivio")
     page.get_by_text("Segui un parametro della centralina", exact=True).click()
     page.select_option("#watch-choice", "12")
     page.click("#watch-start")
@@ -148,6 +195,29 @@ def check_live(page, result, state, adapter, directory):
         page.click("#intake-export")
     assert downloaded.value.suggested_filename.startswith("MINI_Analisi_")
     checks.append("Analisi della traccia ELM locale, grafico MAF, correlazioni ed esportazione JSON")
+    page.click("#live-connect")
+    page.locator("#live-status").filter(has_text="Centralina rilevata").wait_for()
+    page.click("#live-faults")
+    page.locator("#live-scan").filter(has_text="completata").wait_for()
+    page.click("#live-stop")
+    page.locator("#live-status").filter(has_text="interrotte").wait_for()
+    page.locator("#fault-history summary").click()
+    page.locator("#fault-history summary").click()
+    page.locator("#fault-trace option:nth-child(3)").wait_for(state="attached")
+    page.select_option("#fault-trace", index=1)
+    page.locator("#fault-source option[value='7E8']").wait_for(state="attached")
+    page.select_option("#fault-source", "7E8")
+    page.select_option("#fault-archive-view", "scan")
+    page.select_option("#fault-baseline", index=1)
+    page.click("#fault-replay")
+    page.locator("#fault-replay-results").filter(has_text="Ripetuti P0299").wait_for()
+    with page.expect_download() as downloaded:
+        page.click("#archive-print")
+    compared = directory / "confronto.html"
+    downloaded.value.save_as(compared)
+    html = compared.read_text(encoding="utf-8")
+    assert "Confronto con la registrazione" in html and "Comparsi · P0300" in html
+    checks.append("Scansioni prima e dopo dello stesso veicolo e rapporto stampabile sulle memorie confrontabili")
     state.live.discover = lambda: []
     count = len(adapter.commands)
     page.click("#live-connect")
@@ -189,7 +259,7 @@ def download(page, fmt, directory):
 def check_session(page, result, directory, screenshots):
     checks = result["checks"]
     page.locator("#version").filter(has_text=re.compile(r"Versione \d+\.\d+\.\d+")).wait_for()
-    assert page.locator("#garage-heading").inner_text() == "Il tuo garage MINI"
+    assert page.locator("#garage-heading").inner_text() == "Il tuo garage"
     if screenshots:
         screenshots.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=screenshots / "garage.png", full_page=True)
@@ -216,6 +286,19 @@ def check_session(page, result, directory, screenshots):
     page.select_option("#vehicle-select", index=1)
     assert page.locator("#garage-heading").inner_text() == "Countryman"
     checks.append("Garage persistente e cambio vettura: Aceman elettrica offline, Countryman con percorso OBD")
+    page.click("#vehicle-new")
+    page.fill("#vehicle-make", "Toyota")
+    page.fill("#vehicle-model", "Corolla")
+    page.select_option("#vehicle-powertrain", "Ibrida")
+    page.click("#vehicle-save")
+    assert page.locator("#garage-heading").inner_text() == "Toyota Corolla"
+    assert "parte termica" in page.locator("#vehicle-coverage").inner_text()
+    page.set_viewport_size({"width":390, "height":844})
+    assert page.locator("#vehicle-save").is_visible()
+    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    page.set_viewport_size({"width":1280, "height":900})
+    page.select_option("#vehicle-select", index=1)
+    checks.append("Garage multimarche per ibrido e layout a 390 px")
     if screenshots:
         screenshots.mkdir(parents=True, exist_ok=True)
         page.screenshot(path=screenshots / "overview.png", full_page=True)

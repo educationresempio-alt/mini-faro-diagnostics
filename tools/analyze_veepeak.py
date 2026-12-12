@@ -1,4 +1,4 @@
-"""Reproduce the local Veepeak evidence report from the received CAN frames."""
+"""Reproduce the local Veepeak evidence report from the received OBD frames."""
 import argparse
 import json
 import sys

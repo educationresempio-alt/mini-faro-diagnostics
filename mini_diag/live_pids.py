@@ -22,7 +22,8 @@ MONITOR_IDS = frozenset(range(1, 256)) - BASES
 # Likewise service 09 reads an advertised information record, never a DID or memory address.
 INFO_PIDS = frozenset(range(1, 256)) - BASES
 FOCUS = (0x0C, 0x70, 0x6A, 0x6C, 0x0B, 0x71, 0x11, 0x4C, 0x72, 0x74,
-         0x45, 0x33, 0x04, 0x10, 0x0D, 0x05, 0x0F, 0x23, 0x42, 0x61, 0x62, 0x63)
+         0x45, 0x33, 0x04, 0x10, 0x0D, 0x05, 0x0F, 0x23, 0x42, 0x61, 0x62, 0x63,
+         0x03, 0x06, 0x07, 0x08, 0x09)
 # length, label, unit, multiplier, divisor, offset
 SCALARS = {
     0x0A: (1, "Pressione carburante relativa", "kPa", 3, 1, 0),
@@ -173,6 +174,19 @@ def monitor_status(since_clear, current_cycle):
 
 
 def measured(pid, data):
+    if pid == 0x03:
+        exact(data, 2)
+        states = {1: "Anello aperto, riscaldamento", 2: "Anello chiuso",
+                  4: "Anello aperto, carico o decelerazione", 8: "Anello aperto, guasto rilevato",
+                  16: "Anello chiuso, anomalia nel feedback"}
+        signals = []
+        for system, status in enumerate(data, 1):
+            label = f"Regolazione carburante, sistema {system}"
+            if status in states:
+                signals.append(value(label, states[status]))
+            elif status:
+                signals.append({**value(label, f"0x{status:02X}"), "quality": "Stato non interpretabile"})
+        return signals
     if 0x06 <= pid <= 0x09:
         exact(data, 1)
         bank = 1 if pid < 8 else 2

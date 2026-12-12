@@ -9,7 +9,7 @@ GUIDED = ("keyon", "cold", "maf", "idle", "warm")
 PROFILES = {"keyon": 30, "cold": 180, "idle": 120, "drive": 900, "maf": 60, "warm": 120}
 CORE = (0x10, 0x0C, 0x10, 0x0B, 0x10, 0x45)
 CONTEXT = {"cold": (0x05, 0x0F, 0x33, 0x2C), "idle": (0x05, 0x33, 0x0D, 0x2C, 0x2D),
-           "drive": (0x0D, 0x04, 0x05, 0x33), "maf": (),
+           "drive": (0x0D, 0x04, 0x05, 0x33, 0x42, 0x06, 0x07, 0x08, 0x09), "maf": (),
            "keyon": (0x33, 0x05, 0x42, 0x0F), "warm": (0x05, 0x0F, 0x33, 0x0D, 0x2C, 0x2D)}
 ALIGN_SECONDS = 2.5
 
@@ -36,7 +36,7 @@ def align(series, tolerance=ALIGN_SECONDS):
     """Nearest independent observations of the same ECU; leave gaps unfilled."""
     maf = series.get("10", ())
     throttle = "45" if series.get("45") else "11"
-    targets = ("0B", "0C", throttle, *(pid for pid in ("05", "0F", "2C", "2D") if series.get(pid)))
+    targets = ("0B", "0C", throttle, *(pid for pid in ("05", "0D", "0F", "2C", "2D") if series.get(pid)))
     prepared = {key: (series.get(key, ()), [t for t, _ in series.get(key, ())]) for key in targets}
     pairs = {key: [] for key in targets}
     rows = []
@@ -64,6 +64,29 @@ def align(series, tolerance=ALIGN_SECONDS):
                "max": max(rows, key=lambda row: row["10"])} if rows else {}
     return {"tolerance_s": tolerance, "throttle_pid": throttle, "pairs": coefficients,
             "extrema": extrema, "rows": rows}
+
+
+def stationary_air(measurements, aligned=None):
+    """Require time-matched evidence for each channel before flagging a MAF spread."""
+    required = ("10", "0C", "0B", "0D")
+    if any(len(measurements.get(pid, ())) < 5 for pid in required):
+        return None
+    aligned = aligned or align({pid: measurements[pid] for pid in required})
+    rows = [r for r in aligned["rows"] if all(k in r for k in required)]
+    if len(rows) < 5 or any(row["0D"] != 0 or row["0C"] <= 0 for row in rows):
+        return None
+    for pid in required[1:]:
+        if len({round(r["t"] + r["dt_s"][pid], 3) for r in rows}) < 5:
+            return None
+    maf, rpm, pressure = ([r[pid] for r in rows] for pid in required[:3])
+    if max(rpm)-min(rpm) > 50 or max(pressure)-min(pressure) > 2 or max(maf)-min(maf) < 5:
+        return None
+    return {"title": "MAF variabile con regime e MAP stabili a veicolo fermo",
+            "evidence": f"{len(rows)} campioni allineati entro ±{aligned['tolerance_s']:g} s. "
+                        f"MAF {min(maf):.2f}–{max(maf):.2f} g/s, regime {min(rpm):g}–{max(rpm):g} rpm, "
+                        f"MAP {min(pressure):g}–{max(pressure):g} kPa assoluti.",
+            "hypothesis": "Possibile variazione del flusso reale, del comando EGR o del segnale del misuratore.",
+            "verify": "Ripetere con Solo MAF e Minimo. Confrontare EGR e massa aria richiesta se disponibili."}
 
 
 def maf_variability(samples):

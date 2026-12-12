@@ -21,7 +21,7 @@ def output_path(path: str) -> Path:
 
 
 def main(argv=None):
-    parser = argparse.ArgumentParser(description="MINI Faro Diagnostics — lettura OBD e file locali in sola lettura")
+    parser = argparse.ArgumentParser(description="Faro Diagnostics · letture OBD e analisi di file locali")
     sub = parser.add_subparsers(dest="command", required=True)
     s = sub.add_parser("serve", help="Interfaccia locale con collegamento Veepeak su richiesta")
     s.add_argument("--port", type=int, default=8765)

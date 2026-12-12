@@ -60,7 +60,7 @@ function showSession(session) {
   $("session-empty").hidden=true; $("session-body").hidden=false; $("pair-result").hidden=true;
   const demo=session.source_kind === "demo" || session.source?.kind === "demo";
   $("session-kind").classList.toggle("demo",demo);
-  $("session-kind").textContent=demo ? "DEMO · DATI SINTETICI — non acquisiti sulla tua MINI" : `DATI IMPORTATI · ${session.source_filename || session.source?.filename || "CSV"}`;
+  $("session-kind").textContent=demo ? "DEMO · DATI SINTETICI" : `DATI IMPORTATI · ${session.source_filename || session.source?.filename || "CSV"}`;
   $("signal-count").textContent=session.signals.length;
   $("sample-count").textContent=fmt(session.samples.length);
   $("warning-count").textContent=session.warnings.length;

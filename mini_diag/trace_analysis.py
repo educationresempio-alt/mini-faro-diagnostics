@@ -1,4 +1,4 @@
-"""Replay local ELM transactions from their original CAN frames."""
+"""Replay local ELM transactions from their original OBD frames."""
 from __future__ import annotations
 
 from collections import Counter, defaultdict
@@ -8,10 +8,11 @@ import json
 import re
 from statistics import median
 
-from .elm import ADAPTER, can_payloads, read_command
-from .intake import ALIGN_SECONDS, align, maf_variability, overview, voltage_disagreement
-from .live_pids import decode, monitor_status
+from .elm import ADAPTER, read_command
+from .intake import ALIGN_SECONDS, align, maf_variability, overview, stationary_air, voltage_disagreement
+from .live_pids import monitor_status
 from .obd_readonly import ProtocolError
+from .protocols import SOURCE, decode_packets, elm_protocol, response_packets
 
 # Independent byte formulas for the measurements cited in the intake report.
 # Each entry is (data bytes, multiplier, divisor, offset).
@@ -23,7 +24,6 @@ INTAKE_FORMULAS = {
     "3C": (2, 1, 10, -40),
     "42": (2, 1, 1000, 0), "45": (1, 100, 255, 0), "4C": (1, 100, 255, 0),
 }
-SOURCE = re.compile(r"7E[89A-F]|18DAF1[0-9A-F]{2}")
 
 
 def elm_lines(row):
@@ -35,7 +35,7 @@ def elm_lines(row):
     return [line for line in lines if line and line != row["tx"]]
 
 
-def diagnose(source, measurements, statuses, voltage, voltage_time):
+def diagnose(source, measurements, statuses, voltage, voltage_time, aligned=None):
     findings = []
     supply = measurements.get("42", ())
     # ATRV was captured at connection. Compare only the nearest ECU sample within 60 s.
@@ -46,14 +46,9 @@ def diagnose(source, measurements, statuses, voltage, voltage_time):
                          "hypothesis": "Misura o scala dell’adattatore da verificare.",
                          "verify": "Ripetere le due letture a tensione stabile e confrontare con una misura indipendente già disponibile."})
     maf = overview(measurements.get("10", ()))
-    rpm = overview(measurements.get("0C", ()))
-    map_stats = overview(measurements.get("0B", ()))
-    speed = overview(measurements.get("0D", ()))
-    if maf and rpm and map_stats and speed and speed["max"] == 0 and rpm["max"]-rpm["min"] <= 50 and map_stats["max"]-map_stats["min"] <= 2 and maf["max"]-maf["min"] >= 5:
-        findings.append({"title": "MAF variabile con regime e MAP stabili a veicolo fermo",
-                         "evidence": f"MAF {maf['min']:.2f}–{maf['max']:.2f} g/s, RPM {rpm['min']:g}–{rpm['max']:g}, MAP {map_stats['min']:g}–{map_stats['max']:g} kPa.",
-                         "hypothesis": "Variazione del ricambio aria, del comando EGR, del sensore o del segnale elettrico.",
-                         "verify": "Ripetere con i profili MAF e Minimo. Allineare EGR e massa aria richiesta se disponibili per questa ECU."})
+    air = stationary_air(measurements, aligned)
+    if air:
+        findings.append(air)
     if maf and maf["hz"] is not None and maf["hz"] < 1:
         findings.append({"title": "Campionamento MAF diradato",
                          "evidence": f"{maf['hz']:.2f} campioni/s medi sulla finestra MAF.",
@@ -70,7 +65,7 @@ def diagnose(source, measurements, statuses, voltage, voltage_time):
         findings.append({"title": "Monitor non supportati nella dichiarazione standard",
                          "evidence": f"ECU {source}, PID 01: " + ", ".join(missing) + ".",
                          "hypothesis": "La dichiarazione OBD dipende da versione, configurazione e software della centralina.",
-                         "verify": "Verificare il dataset OEM della stessa variante e lo stato dei sistemi nella memoria BMW."})
+                         "verify": "Verificare le definizioni della variante e lo stato dei sistemi nella diagnostica del costruttore."})
     return findings
 
 
@@ -83,11 +78,11 @@ def analyze(raw, tolerance=ALIGN_SECONDS):
     for row in rows:
         if row.get("tx") == "ATDPN":
             lines = elm_lines(row)
-            if len(lines) == 1 and re.fullmatch(r"A?[6789]", lines[0]):
-                protocol = lines[0][-1]
+            protocol = elm_protocol(lines)
+            if protocol:
                 break
     if protocol is None:
-        raise ValueError("Protocollo CAN non verificabile nella traccia.")
+        raise ValueError("Protocollo OBD non verificabile nella traccia.")
 
     transactions, rejected, archived_checks = Counter(), Counter(), Counter()
     per_source = defaultdict(Counter)
@@ -127,7 +122,7 @@ def analyze(raw, tolerance=ALIGN_SECONDS):
             if command != read_command(mode, pid):
                 raise ProtocolError("Richiesta fuori dal catalogo.")
             key = command[:4]
-            frames, issues = can_payloads(lines, protocol)
+            frames, issues = response_packets(lines, protocol)
         except (ValueError, KeyError) as exc:
             rejected[str(exc)] += 1
             continue
@@ -135,27 +130,23 @@ def analyze(raw, tolerance=ALIGN_SECONDS):
         if type(row.get("duration_ms")) is int:
             durations[key].append(row["duration_ms"])
         for source, payloads in frames.items():
-            while len(payloads) > 1 and payloads[0] == bytes((0x7F, mode, 0x78)):
-                payloads = payloads[1:]
             try:
-                if len(payloads) != 1 and (mode != 6 or pid % 32 == 0):
-                    raise ProtocolError("Più risposte inattese dalla stessa ECU.")
-                decoded = [decode(mode, pid, payload) for payload in payloads]
+                decoded = decode_packets(mode, pid, payloads, protocol)
             except ProtocolError as exc:
                 rejected[str(exc)] += 1
                 continue
             frames_seen[source, key] = [payload.hex(" ").upper() for payload in payloads]
             per_source[source][key] += 1
             if key != "0902":  # do not propagate VIN into derived reports
-                readings[source][key] = decoded[0] if len(decoded) == 1 else {"test": [t for d in decoded for t in d["test"]]}
+                readings[source][key] = decoded
             code = key[2:]
             if mode == 1 and code in INTAKE_FORMULAS:
                 width, mul, div, shift = INTAKE_FORMULAS[code]
-                data = payloads[0][2:]
+                data = payloads[-1][2:]
                 if len(data) != width:
                     raise ProtocolError("Lunghezza inattesa nel confronto delle formule.")
                 value = int.from_bytes(data, "big") * mul / div + shift
-                if abs(value - decoded[0]["signals"][0]["value"]) > 1e-8:
+                if abs(value - decoded["signals"][0]["value"]) > 1e-8:
                     rejected["Discordanza tra formule indipendenti e decoder"] += 1
                 series[source][code].append((when, value))
     ecus = {}
@@ -168,7 +159,7 @@ def analyze(raw, tolerance=ALIGN_SECONDS):
             "counts": dict(counts), "readings": items, "monitor_status": statuses,
             "series_stats": {key: overview(samples) for key, samples in measurements.items()},
             "alignment": timing, "maf_variability": maf_variability(measurements.get("10", ())),
-            "findings": diagnose(source, measurements, statuses, voltage, voltage_time),
+            "findings": diagnose(source, measurements, statuses, voltage, voltage_time, timing),
         }
         capture = next((profile for profile in reversed(profiles) if profile["source"] == source), None)
         if capture:

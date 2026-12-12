@@ -1,7 +1,7 @@
 [project]
 name = "mini-faro-diagnostics-local"
-version = "0.6.0"
-description = "Diagnostica locale MINI in sola lettura, con profilo veicolo e lettura OBD standard"
+version = "0.7.0"
+description = "Diagnostica OBD multimarche in sola lettura, con monitor dei guasti e registrazioni locali"
 requires-python = ">=3.10"
 dependencies = []
 

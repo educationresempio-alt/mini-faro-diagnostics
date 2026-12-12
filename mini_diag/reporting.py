@@ -11,6 +11,97 @@ def esc(value) -> str:
     return html.escape(str(value), quote=True)
 
 
+def render_fault_html(data):
+    """Printable, self-contained view of the selected scan or live observation set."""
+    def codes(items):
+        if items is None:
+            return "Indisponibile"
+        return ", ".join(esc(c) for c in items) or "0 codici"
+
+    def fields(samples):
+        return " · ".join(f"{esc(s['label'])} {esc(s['value'])} {esc(s['unit'])}" for s in samples)
+
+    def mil(value):
+        return {True: "accesa", False: "spenta", None: "indisponibile"}[value]
+
+    vehicle = data.get("vehicle") or {}
+    title = " ".join(str(vehicle[k]) for k in ("make", "model", "model_year", "powertrain") if vehicle.get(k))
+    body = [f"<h1>{esc(title or 'Veicolo senza profilo')}</h1>",
+            f"<p>ECU {esc(data['ecu'])} · {esc(data.get('protocol') or data['source'])} · {esc(data['scan'])}</p>",
+            f"<p>Spia motore {mil(data['mil']['on'])} · {esc(data['mil']['utc'] or 'orario assente')}</p>",
+            "<table><thead><tr><th>Memoria</th><th>Codici</th><th>Ora e qualità della risposta</th></tr></thead><tbody>"]
+    for row in data["statuses"]:
+        body.append(f"<tr><td>{esc(row['service'])} · {esc(row['label'])}</td><td>{codes(row['codes'])}</td>"
+                    f"<td>{esc(row['utc'] or '—')}<br>{esc(row['reason'] or row['quality'])}</td></tr>")
+    body.append("</tbody></table>")
+    for code, description in data["descriptions"].items():
+        body.append(f"<p><b>{esc(code)}</b> · {esc(description)}</p>")
+    if "comparison" in data:
+        diff = data["comparison"]
+        body.append(f"<h2>Confronto con la registrazione del {esc(diff['before'])}</h2>"
+                    f"<p>Spia motore {mil(diff['mil_before'])} → {mil(diff['mil_after'])}</p>")
+        for row in diff["changes"]:
+            text = "Confronto indisponibile"
+            if row["comparable"]:
+                text = (f"Comparsi · {codes(row['added'])} / Ripetuti · {codes(row['repeated'])} / "
+                        f"Non più riportati · {codes(row['missing'])}")
+            body.append(f"<p><b>{esc(row['label'])}</b> · {text}</p>")
+    freeze = data["freeze_frame_00"]
+    if freeze["utc"]:
+        body.append(f"<h2>Fermo immagine 00</h2><p>{codes(freeze['dtcs'])} · {esc(freeze['utc'])}</p>")
+        for row in freeze["fields"]:
+            body.append(f"<p>PID {esc(row['pid'])} · {fields(row['signals'])}</p>")
+    for item in data["observations"]:
+        body.append(f"<section><h2>{esc(item['title'])}</h2><p>{esc(item['utc'])} · {esc(item['evidence'])}</p>"
+                    f"<p>{esc(item['check'])}</p></section>")
+    if data.get("signal_findings"):
+        body.append("<h2>Segnali dell’intera registrazione</h2>")
+        for item in data["signal_findings"]:
+            body.append(f"<section><h3>{esc(item['title'])}</h3><p>{esc(item['evidence'])}</p>"
+                        f"<p>Interpretazione · {esc(item['hypothesis'])}</p><p>{esc(item['verify'])}</p></section>")
+    for case in data["assessment"]:
+        body.append(f"<section><h2>{esc(case['system'])} · {codes(case['evidence'])}</h2>")
+        if case["hypotheses"]:
+            body.append("<p>Ipotesi da verificare · " + " / ".join(esc(v) for v in case["hypotheses"]) + "</p>")
+        body.append("<ol>" + "".join(f"<li>{esc(v)}</li>" for v in case["checks"]) + "</ol></section>")
+    if data["monitors"]:
+        body.append("<h2>Monitor di bordo</h2><table><thead><tr><th>Monitor</th><th>Dalla cancellazione</th>"
+                    "<th>Ciclo corrente</th></tr></thead><tbody>")
+        for item in data["monitors"]:
+            body.append(f"<tr><td>{esc(item['monitor'])}</td><td>{esc(item['dalla_cancellazione'])}</td>"
+                        f"<td>{esc(item['ciclo_corrente'])}</td></tr>")
+        body.append("</tbody></table>")
+    history = data["history"]
+    if history["events"]:
+        body.append(f"<h2>Cronologia · {len(history['events'])} di {int(history['total_events'])} eventi</h2>")
+        names = {"baseline": "Prima lettura", "change": "Variazione", "unavailable": "Dato indisponibile",
+                 "recovered": "Risposta ripresa"}
+        for event in history["events"]:
+            value = event["value"]
+            if value is None:
+                label = esc(event.get("reason") or "Dato indisponibile")
+            elif event["service"] == "0101":
+                label = f"Spia {mil(value['mil'])}, {esc(value['stored_count'])} memorizzati dichiarati"
+            else:
+                label = codes(value)
+            body.append(f"<section><p><b>{names[event['kind']]} · {esc(event['service'])}</b> · {label}"
+                        f"<br>{esc(event['utc'])}</p>")
+            if event["context"]:
+                context = " · ".join(f"{fields([s])} ({esc(s['age_s'])} s prima)" for s in event["context"])
+                body.append(f"<p>Campioni precedenti · {context}</p>")
+            body.append("</section>")
+    return """<!doctype html><html lang="it"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Faro Diagnostics · Rapporto OBD</title>
+<style>body{font:15px/1.5 system-ui,sans-serif;color:#142d28;margin:32px auto;max-width:950px;padding:0 20px}
+h1,h2{line-height:1.2}h2{font-size:18px;margin-top:24px}p{margin:8px 0}table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px;border-bottom:1px solid #b5c6bf;overflow-wrap:anywhere}
+th{background:#e8f4ec}section{border-left:3px solid #618d7c;padding-left:12px;break-inside:avoid}
+header,footer{margin:20px 0;color:#3e6457}tr{break-inside:avoid}@media print{body{font-size:10pt;margin:0}}</style>
+<body><header>FARO DIAGNOSTICS · Rapporto OBD emissioni · Sola lettura</header>""" + "".join(body) + (
+        f"<footer>{esc(data['scope'])}<br>Rapporto generato il {esc(data['generated_at'])}. "
+        "Gli orari indicano le osservazioni dello strumento.</footer></body></html>")
+
+
 def extrema_downsample(points, limit=600):
     """Keep first/last and local extrema for display; statistics use all points."""
     if len(points) <= limit:

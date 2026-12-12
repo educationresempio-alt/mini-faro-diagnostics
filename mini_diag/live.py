@@ -16,19 +16,41 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import veepeak_windows as windows
-from .elm import ELM, can_payloads
-from .intake import GUIDED, PROFILES, schedule, voltage_disagreement
-from .live_pids import BASES, DATA_PIDS, FOCUS, decode, monitor_status
+from .casework import assess, descriptions, observations
+from .elm import ELM
+from .fault_monitor import SERVICES, WATCH_KEYS, new_history, observe
+from .intake import GUIDED, PROFILES, schedule, stationary_air, voltage_disagreement
+from .live_pids import BASES, DATA_PIDS, FOCUS, monitor_status
 from .obd_readonly import DTC_MODES, ProtocolError
+from .protocols import LEGACY, PROTOCOLS, SOURCE, decode_packets, elm_protocol, fault_modes, response_packets
 from .storage import validate_id
 from .vehicle import offline_only, vehicle_profile
 
 LIMIT_BYTES = 16 * 1024 * 1024
 LIMIT_SECONDS = 45 * 60
+TREND_PIDS = frozenset((0x0C, 0x0D, 0x04, 0x05, 0x0F, 0x10, 0x0B, 0x11, 0x45, 0x42,
+                        0x06, 0x07, 0x08, 0x09, 0x23, 0x33, 0x4C, 0x61, 0x62))
+TREND_LENGTH = 90
 
 
 def stamp():
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds")
+
+
+def add_trend(page, key, entry):
+    """Keep actual replies, including gaps, independently of browser refresh times."""
+    series = page.setdefault("trends", {})
+    signals = entry.get("signals") or []
+    valid = (entry["quality"] == "valido" and len(signals) == 1 and not signals[0].get("quality")
+             and type(signals[0]["value"]) in (int, float))
+    if valid:
+        signal = signals[0]
+        series.setdefault(key, {"label": signal["label"], "unit": signal["unit"], "samples": []})
+    if key in series:
+        samples = series[key]["samples"]
+        samples.append((entry["utc"], signals[0]["value"] if valid else None))
+        if len(samples) > TREND_LENGTH:
+            del samples[0]
 
 
 def initial():
@@ -36,7 +58,9 @@ def initial():
             "adapter": None, "protocol": None, "voltage": None, "devices": [], "ecus": {},
             "trace": None, "watch": None, "capture": None,
             "snapshot": "disponibile dopo la connessione", "snapshot_scope": None,
-            "vehicle": None, "running": False}
+            "vehicle": None, "running": False,
+            "poll": {"seconds": 15, "cycles": 0, "started_utc": None, "finished_utc": None,
+                     "duration_s": None, "period_s": None, "in_progress": False}}
 
 
 class LiveDiagnostics:
@@ -56,8 +80,26 @@ class LiveDiagnostics:
             result = copy.deepcopy(self.state)
         for page in result["ecus"].values():
             reads = page["readings"]
-            page["monitor_status"] = monitor_status(reads.get("0101", {}).get("readiness"),
+            latest = page.get("fault_history", {}).get("latest", {})
+            page["monitor_status"] = monitor_status(latest.get("0101", {}).get("readiness"),
                                                     reads.get("0141", {}).get("readiness"))
+            statuses = [{"service": key, "codes": row["value"], "utc": row["utc"], "quality": row["quality"]}
+                        for key, row in latest.items() if key in SERVICES]
+            frame = {"dtcs": reads.get("0202", {}).get("freeze_dtc"),
+                     "fields": [{"pid": key[2:], **row} for key, row in reads.items()
+                                if key.startswith("02") and row.get("signals")]}
+            page["assessment"] = assess(statuses, frame)
+            page["descriptions"] = descriptions(statuses + [{"quality": "valido", "codes": frame["dtcs"]}])
+            page["observations"] = observations(latest, reads)
+            trends = page.get("trends", {})
+            if all(pid in trends for pid in ("0110", "010C", "010B", "010D")):
+                measurements = {pid[2:]: [(datetime.fromisoformat(utc).timestamp(), value)
+                                         for utc, value in trends[pid]["samples"] if value is not None]
+                                for pid in ("0110", "010C", "010B", "010D")}
+                air = stationary_air(measurements)
+                if air:
+                    page["observations"].append({"title": air["title"], "utc": trends["0110"]["samples"][-1][0],
+                                                 "evidence": air["evidence"], "check": air["verify"]})
         return result
 
     def update(self, **fields):
@@ -115,6 +157,15 @@ class LiveDiagnostics:
             self.update(watch={"source": source, "pid": pid})
             return self.status()
 
+    def set_poll(self, seconds):
+        if type(seconds) is not int or seconds not in (0, 5, 15, 30, 60):
+            raise ValueError("Selezionare un intervallo di monitoraggio disponibile.")
+        with self.lock:
+            if self.state["phase"] != "active":
+                raise ValueError("Collegare prima il Veepeak.")
+            self.state["poll"]["seconds"] = seconds
+            return self.status()
+
     def capture(self, source, profile, confirmed=None, multimeter=None):
         if type(profile) is not str or profile not in PROFILES:
             raise ValueError("Profilo di acquisizione non valido.")
@@ -132,7 +183,11 @@ class LiveDiagnostics:
                 raise ValueError("Selezionare una centralina collegata.")
             if self.state["capture"] or self.state["snapshot"] in {"in corso", "in coda"}:
                 raise ValueError("Attendere la fine dell’acquisizione o della diagnostica in corso.")
-            if "10" not in page["supported"].get("01", []):
+            advertised = page["supported"].get("01", [])
+            if profile == "drive":
+                if not schedule(profile, {int(pid, 16) for pid in advertised}):
+                    raise ValueError("Nessun parametro di marcia disponibile per questa ECU.")
+            elif "10" not in advertised:
                 raise ValueError("Il rispondente non dichiara il PID MAF 10.")
             if guided and "0C" not in page["supported"].get("01", []):
                 raise ValueError("Il rispondente deve dichiarare il regime motore per il collaudo guidato.")
@@ -168,11 +223,19 @@ class LiveDiagnostics:
             if not re.fullmatch(r"[a-f0-9]{32}", path.stem) or path.resolve() != path or not path.is_file():
                 continue
             info = path.stat()
-            result.append({"id": path.stem, "modified": info.st_mtime})
+            vehicle = None
+            try:
+                with path.open("rb") as stream:
+                    header = json.loads(stream.readline(8192))
+                if header.get("event") == "start":
+                    vehicle = vehicle_profile(header.get("vehicle"))
+            except (ValueError, AttributeError, OSError):
+                pass
+            result.append({"id": path.stem, "modified": info.st_mtime, "vehicle": vehicle})
         return sorted(result, key=lambda row: row["modified"], reverse=True)
 
     def trace_csv(self, ident, source):
-        if not re.fullmatch(r"7E[89A-F]|18DAF1[0-9A-F]{2}", source):
+        if not SOURCE.fullmatch(source):
             raise ValueError("Identificativo ECU non valido.")
         output = io.StringIO(newline="")
         writer = csv.writer(output)
@@ -220,14 +283,17 @@ class LiveDiagnostics:
                 with path.open("x", encoding="utf-8", newline="\n") as log:
                     self.update(trace=ident, phase="adapter", message="Identificazione dell’adattatore e ricerca della centralina.")
                     def write(event):
-                        log.write(json.dumps({"utc": stamp(), **event}, ensure_ascii=False, allow_nan=False) + "\n")
+                        utc = stamp()
+                        log.write(json.dumps({"utc": utc, **event}, ensure_ascii=False, allow_nan=False) + "\n")
                         log.flush()
+                        return utc
                     write({"event": "start", "device": device["name"], "transport": "Bluetooth Classic RFCOMM",
                            "vehicle": self.state["vehicle"]})
                     def record(command, raw, quality, elapsed):
-                        write({"tx": command, "rx_hex": raw.hex(), "quality": quality, "duration_ms": elapsed})
+                        utc = write({"tx": command, "rx_hex": raw.hex(), "quality": quality, "duration_ms": elapsed})
                         if log.tell() >= LIMIT_BYTES:
                             raise ValueError("Limite registrazione di 16 MiB raggiunto. Acquisizione terminata.")
+                        return utc
                     elm = ELM(stream, self.cancel, record, self.interval)
                     try:
                         Acquisition(self, elm, write).run()
@@ -245,6 +311,7 @@ class LiveDiagnostics:
                     phase, message = "stopped", "Letture interrotte."
                 if self.state["snapshot"] in {"in coda", "in corso"}:
                     self.state["snapshot"] = "interrotta"
+                self.state["poll"]["in_progress"] = False
                 capture = self.state["capture"]
                 if capture and capture["status"] in {"in coda", "in corso"}:
                     capture["status"] = "interrotta"
@@ -261,6 +328,10 @@ class Acquisition:
         self.deadline = time.monotonic() + LIMIT_SECONDS
         self.adapter_voltage = None
         self.voltage_at = None
+        self.poll_steps = None
+        self.poll_seconds = 15
+        self.next_poll = time.monotonic() + self.poll_seconds
+        self.poll_started = None
 
     def check(self):
         if self.owner.cancel.is_set():
@@ -268,36 +339,38 @@ class Acquisition:
         if time.monotonic() >= self.deadline:
             raise ValueError("Durata massima di 45 minuti raggiunta. Registrazione terminata.")
 
-    def query(self, mode, pid=None, lines=None, only=None):
+    def query(self, mode, pid=None, lines=None, only=None, monitor_only=False):
         self.check()
+        transport_error = None
         if lines is None:
-            lines = self.elm.read(mode, pid)
-        frames, errors = can_payloads(lines, self.protocol)
+            try:
+                lines = self.elm.read(mode, pid)
+            except (OSError, ProtocolError) as exc:
+                if self.elm.received_utc is None:
+                    raise
+                transport_error = exc
+        if transport_error is None:
+            frames, errors = response_packets(lines, self.protocol)
+        else:
+            frames, errors = {}, {"ELM": "Transazione ELM incompleta."}
         key = f"{mode:02X}" + ("" if pid is None else f"{pid:02X}")
         result = {}
         sources = set(frames) | (set(errors) - {"ELM"})
         if only is not None:
             sources = set(only)
-        elif mode in DTC_MODES or (mode != 1 and pid == 0):
+        elif mode in DTC_MODES:
+            sources.update(self.owner.state["ecus"])
+        elif mode != 1 and pid == 0:
             sources.update(self.support.get(1, {}))
         for ecu in sorted(sources):
-            entry = {"utc": stamp(), "quality": "indisponibile"}
+            entry = {"utc": self.elm.received_utc or stamp(), "quality": "indisponibile"}
             try:
                 payloads = frames.get(ecu, [])
                 if not payloads:
                     raise ProtocolError(errors.get(ecu, errors.get("ELM", "Nessuna risposta da questa ECU.")))
-                while len(payloads) > 1 and payloads[0] == bytes((0x7F, mode, 0x78)):
-                    payloads = payloads[1:]  # response pending, followed by the final reply
-                if len(payloads) != 1 and mode != 6:
-                    raise ProtocolError("Risposta duplicata o ambigua.")
-                parts = [decode(mode, pid, payload) for payload in payloads]
-                if len(parts) == 1:
-                    decoded = parts[0]
-                elif pid not in BASES:
-                    decoded = {"test": [t for part in parts for t in part["test"]]}
-                else:
-                    raise ProtocolError("Bitmap duplicata.")
-                entry.update(quality="valido", payloads=[p.hex(" ").upper() for p in payloads], **decoded)
+                entry["payloads"] = [p.hex(" ").upper() for p in payloads]
+                decoded = decode_packets(mode, pid, payloads, self.protocol)
+                entry.update(quality="valido", **decoded)
                 result[ecu] = decoded
             except ProtocolError as exc:
                 entry["reason"] = str(exc)
@@ -307,19 +380,26 @@ class Acquisition:
                 if ecu not in result and ecu not in ecus:
                     continue
                 page = ecus.setdefault(ecu, {"supported": {}, "readings": {}})
+                if mode == 1 and pid in TREND_PIDS:
+                    add_trend(page, key, entry)
+                if key in WATCH_KEYS:
+                    observe(page.setdefault("fault_history", new_history()), key, entry, page["readings"])
                 if "supports" in entry:
                     values = self.support.setdefault(mode, {}).setdefault(ecu, set())
                     values.update(entry["supports"])
                     page["supported"][f"{mode:02X}"] = [f"{i:02X}" for i in sorted(values)]
                     if mode == 1:
                         page["watchable"] = sorted(values & DATA_PIDS)
-                page["readings"][key] = entry
+                if not monitor_only:
+                    page["readings"][key] = entry
                 if key == "0142" and ecu in result and self.voltage_at is not None and time.monotonic() - self.voltage_at <= 60:
                     ecu_voltage = entry["signals"][0]["value"]
                     if voltage_disagreement(self.adapter_voltage, ecu_voltage):
                         page["voltage_warning"] = {"adapter": self.adapter_voltage, "ecu": ecu_voltage,
                                                    "utc": entry["utc"]}
             self.write({"source": ecu, "request": key, **entry})
+        if transport_error is not None:
+            raise transport_error
         return result
 
     def interested(self, mode, pid):
@@ -344,6 +424,48 @@ class Acquisition:
             return self.query(mode, pid, only=sources)
         return {}
 
+    def end_poll(self, completed):
+        if self.poll_steps is None:
+            return
+        self.poll_steps = None
+        now = time.monotonic()
+        self.next_poll = now + self.poll_seconds
+        utc = self.write({"event": "poll_end", "complete": completed})
+        with self.owner.lock:
+            poll = self.owner.state["poll"]
+            poll["in_progress"] = False
+            if completed:
+                poll.update(cycles=poll["cycles"] + 1, finished_utc=utc,
+                            duration_s=round(now - self.poll_started, 2))
+
+    def tick_poll(self):
+        """One closed-list request per telemetry turn on the existing serial worker."""
+        with self.owner.lock:
+            seconds = self.owner.state["poll"]["seconds"]
+        now = time.monotonic()
+        if seconds != self.poll_seconds:
+            self.end_poll(False)
+            self.poll_seconds = seconds
+            self.next_poll = now
+        if not seconds:
+            return
+        if self.poll_steps is None:
+            if now < self.next_poll:
+                return
+            steps = [(1, 1, self.interested(1, 1))] if self.interested(1, 1) else []
+            self.poll_steps = iter(steps + [(mode, None, None) for mode in fault_modes(self.protocol)])
+            utc = self.write({"event": "poll_start", "seconds": seconds})
+            with self.owner.lock:
+                self.owner.state["poll"].update(in_progress=True, started_utc=utc,
+                    period_s=round(now - self.poll_started, 2) if self.poll_started is not None else None)
+            self.poll_started = now
+        step = next(self.poll_steps, None)
+        if step is None:
+            self.end_poll(True)
+        else:
+            mode, pid, sources = step
+            self.query(mode, pid, only=sources, monitor_only=True)
+
     def diagnostics(self, full, faults_only=False):
         if full:
             refresh_modes = (2,) if faults_only else (2, 6, 9)
@@ -357,10 +479,10 @@ class Acquisition:
                     for key in list(page["readings"]):
                         if key[:2] in clear or key in {"03", "07", "0A", "0101", "0141"}:
                             del page["readings"][key]
-        for mode in (3, 7, 10):
+        for mode in fault_modes(self.protocol):
             self.query(mode)
             yield
-        if not faults_only:
+        if not faults_only and self.protocol not in LEGACY:
             yield from self.discover_mode(9)
             for pid in (sorted(self.declared(9)) if full else (2, 4, 6, 10)):
                 self.advertised_read(9, pid)
@@ -379,10 +501,11 @@ class Acquisition:
             yield
         if faults_only:
             return
-        yield from self.discover_mode(6)
-        for mid in sorted(self.declared(6)):
-            self.advertised_read(6, mid)
-            yield
+        if self.protocol not in LEGACY:
+            yield from self.discover_mode(6)
+            for mid in sorted(self.declared(6)):
+                self.advertised_read(6, mid)
+                yield
         for pid in sorted(self.declared(1) & DATA_PIDS - set(FOCUS) - {1, 0x41}):
             self.advertised_read(1, pid)
             yield
@@ -403,11 +526,10 @@ class Acquisition:
             self.voltage_at = time.monotonic()
         first = self.elm.read(1, 0, timeout=16)
         protocol = self.elm.adapter("ATDPN")
-        if len(protocol) != 1 or not re.fullmatch("A?[6789]", protocol[0]):
-            raise ProtocolError("Protocollo CAN ISO 15765-4 non confermato. Verificare quadro acceso e presa OBD.")
-        self.protocol = protocol[0][-1]
-        self.owner.update(protocol="ISO 15765-4 · " + {"6": "11 bit / 500 kbit/s", "7": "29 bit / 500 kbit/s",
-                                                     "8": "11 bit / 250 kbit/s", "9": "29 bit / 250 kbit/s"}[self.protocol])
+        self.protocol = elm_protocol(protocol)
+        if not self.protocol:
+            raise ProtocolError("Protocollo OBD standard non confermato. Verificare quadro acceso e compatibilità.")
+        self.owner.update(protocol=PROTOCOLS[self.protocol], protocol_id=self.protocol)
         if not self.query(1, 0, lines=first):
             raise ProtocolError("Adattatore raggiunto, nessuna bitmap 0100 valida dalla centralina.")
         for base in sorted(BASES - {0}):
@@ -428,7 +550,11 @@ class Acquisition:
             with self.owner.lock:
                 capture = self.owner.state["capture"]
             if capture:
+                driving = capture["profile"] == "drive"
                 if capture_end is None:
+                    self.end_poll(False)
+                    if driving:
+                        self.next_poll = time.monotonic()
                     if capture["guided"]:
                         self.preflight_capture(capture)
                     profile = schedule(capture["profile"], self.support[1][capture["source"]])
@@ -443,6 +569,7 @@ class Acquisition:
                 with self.owner.lock:
                     capture.update(remaining=int(remaining + .999), status="in corso" if remaining else "completata")
                 if not remaining:
+                    self.end_poll(False)
                     self.write({"event": "capture_complete", "source": capture["source"], "profile": capture["profile"]})
                     return
                 pid = next(capture_rotation)
@@ -452,6 +579,8 @@ class Acquisition:
                     if not self.query(1, 0, only={capture["source"]}):
                         raise ConnectionError("Il rispondente del profilo non è più raggiungibile.")
                     misses = 0
+                if driving:
+                    self.tick_poll()
                 continue
             pid = next(rotation)
             live = self.advertised_read(1, pid) if pid else self.query(1, 0, only=set(self.support[1]))
@@ -465,6 +594,7 @@ class Acquisition:
             if watch and watch["pid"] != pid:
                 self.advertised_read(1, watch["pid"])
             if self.owner.full.is_set():
+                self.end_poll(False)
                 self.owner.full.clear()
                 scope = self.owner.state["snapshot_scope"]
                 self.write({"event": "scan_start", "scope": scope})
@@ -475,6 +605,8 @@ class Acquisition:
                 if full:
                     self.write({"event": "scan_complete", "scope": scope})
                     self.owner.update(snapshot="completata")
+            elif details is None:
+                self.tick_poll()
 
     def preflight_capture(self, capture):
         source = capture["source"]

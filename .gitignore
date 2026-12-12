@@ -27,6 +27,7 @@
 !/docs/
 /docs/*
 !/docs/mini-coverage.md
+!/docs/obd-multimarche.md
 !/docs/garage.png
 !/examples/
 /examples/*

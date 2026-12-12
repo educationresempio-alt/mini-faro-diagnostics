@@ -26,6 +26,7 @@ class ELM:
     def __init__(self, stream, cancel, record, interval=0.25):
         self.stream, self.cancel, self.record, self.interval = stream, cancel, record, interval
         self.last = 0.0
+        self.received_utc = None
 
     def adapter(self, command, timeout=4):
         if type(command) is not str or command not in ADAPTER:
@@ -36,6 +37,7 @@ class ELM:
         return self._exchange(read_command(mode, pid), timeout)
 
     def _exchange(self, command, timeout):
+        self.received_utc = None
         if self.cancel.wait(max(0, self.last + self.interval - time.monotonic())):
             raise InterruptedError("Acquisizione interrotta.")
         data = bytearray()
@@ -65,7 +67,7 @@ class ELM:
             raise TimeoutError("Tempo di risposta OBD scaduto. È possibile riconnettersi.")
         finally:
             self.last = time.monotonic()
-            self.record(command, bytes(data), result, round((self.last - started) * 1000))
+            self.received_utc = self.record(command, bytes(data), result, round((self.last - started) * 1000))
 
 
 def can_payloads(lines, protocol):

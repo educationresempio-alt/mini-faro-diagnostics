@@ -1,5 +1,7 @@
 # Compatibilità diagnostica e controllo guasti
 
+Questa scheda documenta la versione MINI Faro 0.6. Per protocolli precedenti al CAN, altre marche e monitor periodico dei guasti consultare la [matrice della versione 0.7](obd-multimarche.md).
+
 ## Dal profilo al risultato
 
 Nel garage si sceglie una famiglia MINI, anche storica, oppure si scrive liberamente il modello. Ad ogni profilo corrisponde un identificativo locale. Le nuove acquisizioni conservano il profilo selezionato al collegamento. Il confronto guidato controlla anche questo identificativo, dato che auto diverse possono usare lo stesso indirizzo ECU. Le tracce precedenti restano leggibili come registrazioni prive di profilo.

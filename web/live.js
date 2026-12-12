@@ -6,6 +6,7 @@
   let auditProblem = "", auditLoading = false;
   const time = utc => new Date(utc).toLocaleTimeString("it-IT", {hour12:false});
   const metrics = {
+    "mixture-values": [["03","Stato regolazione carburante"],["06","Correttore breve banco 1"],["07","Correttore lungo banco 1"],["08","Correttore breve banco 2"],["09","Correttore lungo banco 2"]],
     "motor-values": [["0C","Regime motore"],["0D","Velocità"],["04","Carico motore"],["05","Temperatura refrigerante"],["0F","Temperatura aria"],["10","Portata aria"],["23","Pressione rail"],["42","Tensione ECU"],["61","Coppia richiesta"],["62","Coppia effettiva"],["63","Coppia di riferimento"]],
     "turbo-values": [["70","Pressione richiesta / effettiva"],["71","Geometria variabile"],["72","Wastegate"],["74","Regime turbina"],["0B","Pressione assoluta collettore"],["33","Pressione barometrica"]],
     "throttle-values": [["6A","Farfalla aria diesel"],["6C","Comando / posizione relativa"],["11","Posizione generica OBD"],["45","Posizione relativa OBD"],["4C","Comando attuatore OBD"],["2C","Comando generico EGR"],["2D","Errore generico EGR"]]
@@ -15,19 +16,25 @@
     "throttle-values": new Set(["P0638", "P0639", "P2111", "P2112"]),
     "cal-values": new Set(["P0601", "P0602"])
   };
+  const groups = {
+    engine:["010C","010D","0105","0142","0104","010B","0110","010F","0123","0161","0162"],
+    air:["0110","010B","0145","0111","014C","0133","010F"],
+    fuel:["0106","0107","0108","0109"]
+  };
   const guides = {
     maf: "A vettura ferma, registra il solo MAF per misurarne la variabilità con il massimo ritmo consentito dal collegamento.",
     cold: "Con motore freddo, a vettura ferma, collega a quadro acceso. Avvia il profilo prima di accendere il motore.",
     idle: "Per un confronto, lascia il motore al minimo con vettura ferma e annota temperatura e utenze attive.",
-    drive: "Avvia il profilo prima di partire. Guida normalmente e lascia il PC fermo. L’acquisizione termina in automatico. Consulta i risultati a veicolo fermo.",
+    drive: "Imposta il monitor guasti e avvia il profilo prima di partire. La registrazione si chiude dopo 15 minuti. Consulta i risultati a veicolo fermo.",
   };
   let intakeReport = null, analyzedTrace = "", loadedTrace = null, comparisonContext = "";
   function relatedCodes(region, ecu, page) {
     const linked = [];
     for (const [service,kind] of [["03","memorizzato"],["07","pendente"],["0A","permanente"],["0202","freeze frame 00"]]) {
-      const sample = page?.readings[service];
+      const observed = page?.fault_history?.latest[service];
+      const sample = observed ? {codes:observed.value, utc:observed.utc} : page?.readings[service];
       for (const dtc of sample?.codes || sample?.freeze_dtc || []) {
-        const label = dtcAreas[region]?.has(dtc) && window.miniFaults.known[dtc];
+        const label = dtcAreas[region]?.has(dtc) && (page.descriptions?.[dtc] || "Codice del fermo immagine");
         if (label) linked.push(tile(dtc + " · " + kind, label, ecu + " · " + time(sample.utc)));
       }
     }
@@ -56,9 +63,11 @@
     }
   }
   function renderMetrics(ecu, page) {
+    $("mixture-panel").hidden = !metrics["mixture-values"].some(([pid]) => page?.supported?.["01"]?.includes(pid));
     for (const [region, entries] of Object.entries(metrics)) {
       const tiles = [];
       for (const [pid, label] of entries) {
+        if (region === "mixture-values" && !page?.supported?.["01"]?.includes(pid)) continue;
         const sample = page?.readings["01" + pid];
         const src = (ecu ? ecu + " · " : "") + "PID " + pid;
         if (sample?.quality === "valido" && sample.signals?.length) {
@@ -115,7 +124,8 @@
   }
   function renderObservations(ecu, page) {
     const readings = page?.readings || {};
-    window.miniFaults.show({ecu, page, vehicle:current.vehicle, snapshot:current.snapshot, running:current.running});
+    window.miniFaults.show({ecu, page, vehicle:current.vehicle, snapshot:current.snapshot, running:current.running,
+      poll:current.poll, capture:current.capture, connected:current.ecu_connected, ecus:current.ecus});
     const rows = [];
     $("live-readiness").replaceChildren(...(page?.monitor_status || []).map(m =>
       tile(m.monitor, m.dalla_cancellazione, "Ciclo corrente · " + m.ciclo_corrente)));
@@ -133,7 +143,73 @@
       rows.push(tile(title, output, ecu + " · " + time(r.utc), r.quality !== "valido"));
     }
     $("live-monitors").replaceChildren(...(rows.length ? rows : [element("p", "Nessun record disponibile.")]));
-    $("live-raw").textContent = page ? JSON.stringify(page, null, 2) : "In attesa della prima risposta.";
+    $("live-raw").textContent = page ? JSON.stringify({supported:page.supported, readings:page.readings}, null, 2) :
+      "In attesa della prima risposta.";
+  }
+  function trendLine(canvas, samples, lower, upper, start, end) {
+    const scale = window.devicePixelRatio || 1;
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    if (!w || !h) return;
+    canvas.width = Math.round(w * scale);
+    canvas.height = Math.round(h * scale);
+    const ctx = canvas.getContext("2d");
+    ctx.scale(scale, scale);
+    ctx.strokeStyle = "#d1dfd7";
+    for (const y of [5, h/2, h-5]) {
+      ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(w, y); ctx.stroke();
+    }
+    ctx.lineWidth = 2;
+    ctx.strokeStyle = "#15715d";
+    ctx.fillStyle = "#15715d";
+    let previous;
+    for (const [t, value] of samples) {
+      if (value == null || t < start) { previous = null; continue; }
+      const x = 2 + (t - start) / Math.max(1, end - start) * (w - 4);
+      const y = upper === lower ? h/2 : h-5 - (value - lower) / (upper - lower) * (h-10);
+      if (previous && t >= previous.t && t - previous.t <= 15000) {
+        ctx.beginPath(); ctx.moveTo(previous.x, previous.y); ctx.lineTo(x, y); ctx.stroke();
+      }
+      ctx.beginPath(); ctx.arc(x, y, 1.8, 0, Math.PI * 2); ctx.fill();
+      previous = {x, y, t};
+    }
+  }
+  function renderTrends() {
+    const source = $("live-ecu").value;
+    const trends = current?.ecus[source]?.trends || {};
+    const select = $("trend-group");
+    const available = name => groups[name].some(k => trends[k]);
+    for (const option of select.options) option.disabled = !available(option.value);
+    if (!available(select.value)) select.value = Object.keys(groups).find(available) || "engine";
+    const keys = groups[select.value].filter(k => trends[k]).slice(0,4);
+    $("live-trends").hidden = !keys.length;
+    if (!keys.length) { $("trend-grid").replaceChildren(); return; }
+    const figures = keys.map(key => {
+      const {label, unit, samples} = trends[key];
+      const figure = element("figure", "");
+      const canvas = element("canvas", "");
+      canvas.setAttribute("aria-label", label);
+      const last = samples.at(-1);
+      const value = Number.isFinite(last[1]) ? fmt(last[1]) + " " + unit : "—";
+      const stale = current.ecu_connected && Date.now() - Date.parse(last[0]) > 15000;
+      figure.append(element("figcaption", label), element("strong", value), canvas,
+        element("small", key + " · " + time(last[0]) + (stale ? " · ultimo campione" : "")));
+      return {figure, canvas, samples:samples.map(([stamp, v]) => [Date.parse(stamp), v])};
+    });
+    $("trend-grid").replaceChildren(...figures.map(s => s.figure));
+    const times = figures.flatMap(item => item.samples.map(p => p[0]));
+    const end = Math.max(...times), start = Math.max(end - 60000, Math.min(...times));
+    for (const {figure, canvas, samples} of figures) {
+      const valid = samples.filter(([t,v]) => t >= start && Number.isFinite(v));
+      if (!valid.length) { figure.append(element("small", "Nessuna misura valida nella finestra")); continue; }
+      const values = valid.map(p => p[1]);
+      const lo = Math.min(...values), hi = Math.max(...values);
+      const duration = (valid.at(-1)[0] - valid[0][0]) / 1000;
+      const rate = duration > 0 ? " · " + fmt((valid.length-1) / duration) + " Hz" : "";
+      figure.append(element("small", "Min " + fmt(lo) + " · Max " + fmt(hi) + rate));
+      trendLine(canvas, samples, lo, hi, start, end);
+    }
+    $("trend-time").textContent = "ECU " + source + " · " + time(start) + " – " + time(end) +
+      " · Scale verticali indipendenti" + (current.ecu_connected ? "" : " · Sessione conclusa");
   }
   function renderWatch(ecu, page) {
     const ids = page?.watchable || [];
@@ -142,7 +218,7 @@
       const label = Object.values(metrics).flat().find(item => item[0] === hex)?.[1];
       return [String(n), "PID " + hex + (label ? " · " + label : "")];
     }), "In attesa dei PID supportati");
-    $("watch-start").disabled = pending || !current.ecu_connected || !ids.length;
+    $("watch-start").disabled = pending || !current.ecu_connected || !!current.capture || !ids.length;
     const watch = current.watch;
     const key = [current.trace, ecu, watch?.source, watch?.pid].join("/");
     if (chartKey !== key) { chartKey = key; points = []; lastStamp = ""; }
@@ -218,7 +294,7 @@
     if (!intakeReport) return;
     $("intake-export").href = "/api/live/analysis?format=json&id=" + encodeURIComponent(analyzedTrace);
     const box = $("intake-report");
-    box.replaceChildren(element("p", intakeReport.records + " righe analizzate da ELM/CAN · " +
+    box.replaceChildren(element("p", intakeReport.records + " righe analizzate da ELM/OBD · " +
       (intakeReport.closed ? "Registrazione chiusa" : "Registrazione senza evento finale")));
     if (!item) return;
     const stats = item.series_stats["10"];
@@ -245,7 +321,7 @@
     }
     const aligned = item.capture?.alignment || item.alignment;
     const names = {"0B":"MAP", "0C":"RPM", "45":"Farfalla relativa", "11":"Farfalla generica",
-      "05":"Refrigerante", "0F":"Aria aspirata", "2C":"Comando EGR", "2D":"Errore EGR"};
+      "05":"Refrigerante", "0D":"Velocità", "0F":"Aria aspirata", "2C":"Comando EGR", "2D":"Errore EGR"};
     box.append(element("p", "Associazione temporale rispetto al MAF, ±" + fmt(aligned.tolerance_s) +
       " s. Δt negativo se il campione precede il MAF.", "small muted"));
     for (const [pid, result] of Object.entries(aligned.pairs)) {
@@ -307,6 +383,7 @@
     $("side-live").textContent = current.ecu_connected ? "Letture OBD in corso" : current.running ? "Connessione in corso" : "Veepeak scollegato";
     const offline = window.miniVehicleProfile.offline();
     $("live-connect").disabled = pending || current.running || offline;
+    $("live-intro").hidden = !!current.ecu_connected;
     $("home-link").textContent = current.ecu_connected ? "Collegato" : current.running ? "Connessione…" : "Scollegato";
     $("home-responders").textContent = current.ecu_connected ? String(Object.keys(current.ecus).length) : "In attesa";
     $("live-stop").disabled = pending || !current.running || current.phase === "stopping";
@@ -321,7 +398,9 @@
     const ecu = $("live-ecu").value, page = current.ecus[ecu];
     const supported = page?.supported?.["01"] || [];
     const capture = current.capture;
-    $("capture-start").disabled = pending || !current.ecu_connected || !supported.includes("10") ||
+    const driving = $("capture-profile").value === "drive";
+    const available = driving ? supported.some(pid => ["0C","0D","10","0B","45","11","04","05","33","42","06","07","08","09"].includes(pid)) : supported.includes("10");
+    $("capture-start").disabled = pending || !current.ecu_connected || !available ||
       !!capture || ["in corso","in coda"].includes(current.snapshot);
     if (capture) $("live-snapshot").disabled = true;
     $("live-faults").disabled = $("live-snapshot").disabled || offline;
@@ -330,13 +409,14 @@
     $("intake-capabilities").textContent = page ?
       "ECU " + ecu + " · PID dichiarati per aria e sovralimentazione: " +
       (["10","0B","33","11","45","4C","6A","6C","70","71","72","74"].filter(pid => supported.includes(pid)).join(", ") || "nessuno") +
-      ". I parametri proprietari DDE richiedono una definizione verificata." : "In attesa dei PID dichiarati dalla centralina.";
+      ". I segnali specifici del costruttore richiedono una definizione verificata." : "In attesa dei PID dichiarati dalla centralina.";
     if (page?.voltage_warning) $("live-link").textContent += " · Misura adattatore discordante dalla tensione ECU (" + fmt(page.voltage_warning.ecu) + " V)";
     $("live-csv").hidden = !current.trace || !Object.values(page?.readings || {}).some(r => r.signals?.some(s => typeof s.value === "number" && !s.quality));
     if (!$("live-csv").hidden) $("live-csv").href = "/api/live/csv?id=" + encodeURIComponent(current.trace) + "&ecu=" + encodeURIComponent(ecu);
     renderMetrics(ecu, page);
     renderCalibration(ecu, page);
     renderObservations(ecu, page);
+    renderTrends();
     renderWatch(ecu, page);
     document.dispatchEvent(new CustomEvent("mini-live-status", {detail:current}));
   }
@@ -361,7 +441,7 @@
       if (order === sequence && current) current = {...current, phase:"error", ecu_connected:false, running:false, message:"Server locale non raggiungibile. " + e.message};
     } finally { if (order === sequence) { render(); schedule(); } }
   }
-  async function action(name) {
+  async function action(name, options) {
     if (pending) return;
     pending = true;
     ++sequence;
@@ -370,7 +450,8 @@
       render();
       if (!state.token) state.token = (await api("/api/bootstrap")).token;
       const device = current?.phase === "choose" ? $("device-choice").value : null;
-      const body = name === "watch" ? {source:$("live-ecu").value, pid:Number($("watch-choice").value)} :
+      const body = name === "poll" ? options :
+        name === "watch" ? {source:$("live-ecu").value, pid:Number($("watch-choice").value)} :
         name === "capture" ? {source:$("live-ecu").value, profile:$("capture-profile").value} :
         name === "connect" ? {vehicle:window.miniVehicleProfile.read(), ...(device ? {device} : {})} : {};
       current = await post("/api/live/" + name, body);
@@ -393,10 +474,16 @@
   $("live-stop").onclick = () => action("stop");
   $("live-snapshot").onclick = () => action("snapshot");
   $("live-faults").onclick = () => action("faults");
+  $("trend-group").onchange = renderTrends;
+  window.addEventListener("resize", renderTrends);
+  $("fault-interval").onchange = e => action("poll", {seconds:Number(e.target.value)});
   $("watch-start").onclick = () => action("watch");
   $("watch-series").onchange = drawTrend;
-  $("live-ecu").onchange = render;
-  $("capture-profile").onchange = () => { $("capture-guide").textContent = guides[$("capture-profile").value]; };
+  $("live-ecu").onchange = () => { $("fault-filter").value = ""; render(); };
+  $("capture-profile").onchange = () => {
+    $("capture-guide").textContent = guides[$("capture-profile").value];
+    render();
+  };
   $("capture-profile").onchange();
   $("capture-start").onclick = () => action("capture");
   $("intake-analyze").onclick = analyzeTrace;
